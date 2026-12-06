@@ -125,6 +125,199 @@ class TheSportsDBTests(SimpleTestCase):
         self.assertEqual(results[0]['name'], 'Poland')
         mock_sleep.assert_called_once_with(1.0)
 
+
+class APIFootballTests(SimpleTestCase):
+
+    @patch.dict('os.environ', {'APIFOOTBALL_API_KEY': 'test-key'})
+    @patch('teams.utils.apifootball.requests.get')
+    def test_search_teams_maps_club_and_national_teams(self, mock_get):
+        from teams.utils.apifootball import search_teams
+
+        mock_resp = Mock()
+        mock_resp.json.return_value = {
+            'errors': [],
+            'response': [
+                {
+                    'team': {
+                        'id': 33,
+                        'name': 'Manchester United',
+                        'country': 'England',
+                        'national': False,
+                        'logo': 'https://media.api-sports.io/football/teams/33.png',
+                    }
+                },
+                {
+                    'team': {
+                        'id': 24,
+                        'name': 'Poland',
+                        'country': 'Poland',
+                        'national': True,
+                        'logo': 'https://media.api-sports.io/football/teams/24.png',
+                    }
+                },
+            ],
+        }
+        mock_get.return_value = mock_resp
+
+        results = search_teams('test')
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0], {
+            'name': 'Manchester United',
+            'url': 'https://v3.football.api-sports.io/team/33',
+            'league': 'England',
+            'logo': 'https://media.api-sports.io/football/teams/33.png',
+        })
+        self.assertEqual(results[1]['league'], 'National Team (Poland)')
+        mock_get.assert_called_once()
+        self.assertEqual(mock_get.call_args.kwargs['headers'], {'x-apisports-key': 'test-key'})
+
+    @patch.dict('os.environ', {'APIFOOTBALL_API_KEY': ''})
+    def test_search_teams_missing_api_key_raises(self):
+        from teams.utils.apifootball import search_teams
+
+        with self.assertRaises(ValueError):
+            search_teams('Poland')
+
+    @patch.dict('os.environ', {'APIFOOTBALL_API_KEY': 'test-key'})
+    @patch('teams.utils.apifootball.requests.get')
+    def test_search_teams_api_errors_field_raises(self, mock_get):
+        from teams.utils.apifootball import search_teams
+
+        mock_resp = Mock()
+        mock_resp.json.return_value = {'errors': {'token': 'Error/Missing application key'}, 'response': []}
+        mock_get.return_value = mock_resp
+
+        with self.assertRaises(RuntimeError):
+            search_teams('Poland')
+
+    @patch.dict('os.environ', {'APIFOOTBALL_API_KEY': 'test-key'})
+    @patch('teams.utils.apifootball.requests.get')
+    def test_fetch_upcoming_matches_filters_range_and_status(self, mock_get):
+        from teams.utils.apifootball import fetch_upcoming_matches_for_team
+
+        now = datetime.now(timezone.utc)
+        in_range = (now + timedelta(days=10)).replace(microsecond=0)
+        too_far = (now + timedelta(days=75)).replace(microsecond=0)
+
+        mock_resp = Mock()
+        mock_resp.json.return_value = {
+            'errors': [],
+            'response': [
+                {
+                    'fixture': {
+                        'id': 1001,
+                        'date': in_range.isoformat(),
+                        'status': {'short': 'NS'},
+                    },
+                    'league': {'name': 'Ekstraklasa'},
+                    'teams': {
+                        'home': {'name': 'Pogon Szczecin'},
+                        'away': {'name': 'Legia Warszawa'},
+                    },
+                },
+                {
+                    'fixture': {
+                        'id': 1002,
+                        'date': in_range.isoformat(),
+                        'status': {'short': 'PST'},
+                    },
+                    'league': {'name': 'Ekstraklasa'},
+                    'teams': {
+                        'home': {'name': 'Pogon Szczecin'},
+                        'away': {'name': 'Postponed FC'},
+                    },
+                },
+                {
+                    'fixture': {
+                        'id': 1003,
+                        'date': too_far.isoformat(),
+                        'status': {'short': 'NS'},
+                    },
+                    'league': {'name': 'Ekstraklasa'},
+                    'teams': {
+                        'home': {'name': 'Pogon Szczecin'},
+                        'away': {'name': 'Far FC'},
+                    },
+                },
+            ],
+        }
+        mock_get.return_value = mock_resp
+
+        matches = fetch_upcoming_matches_for_team({
+            'name': 'Pogon Szczecin',
+            'url': 'https://v3.football.api-sports.io/team/340',
+        })
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]['home'], 'Pogon Szczecin')
+        self.assertEqual(matches[0]['away'], 'Legia Warszawa')
+        self.assertEqual(matches[0]['league'], 'Ekstraklasa')
+        self.assertEqual(matches[0]['datetime'], in_range)
+        self.assertEqual(matches[0]['team_id'], '340')
+
+    @patch('teams.utils.apifootball.requests.get')
+    def test_fetch_upcoming_matches_invalid_url_returns_empty(self, mock_get):
+        from teams.utils.apifootball import fetch_upcoming_matches_for_team
+
+        self.assertEqual(
+            fetch_upcoming_matches_for_team({'name': 'Poland', 'url': 'https://www.transfermarkt.com/polen/startseite/verein/3442'}),
+            [],
+        )
+        self.assertEqual(fetch_upcoming_matches_for_team({'name': 'Empty', 'url': ''}), [])
+        mock_get.assert_not_called()
+
+
+class DataProviderTests(SimpleTestCase):
+
+    @patch.dict('os.environ', {'DATA_PROVIDER': 'TransferMarkt'})
+    @patch('teams.utils.transfermarkt.fetch_upcoming_matches_for_team', return_value=[{'home': 'A'}])
+    @patch('teams.utils.transfermarkt.search_transfermarkt', return_value=[{'name': 'Pogon'}])
+    def test_selects_transfermarkt_provider(self, mock_search, mock_fetch):
+        from teams.utils.data_provider import search_teams, fetch_upcoming_matches_for_team
+
+        self.assertEqual(search_teams('Pogon'), [{'name': 'Pogon'}])
+        self.assertEqual(fetch_upcoming_matches_for_team({'url': 'x'}), [{'home': 'A'}])
+        mock_search.assert_called_once_with('Pogon')
+        mock_fetch.assert_called_once_with({'url': 'x'})
+
+    @patch.dict('os.environ', {'DATA_PROVIDER': 'TheSportsDB'})
+    @patch('teams.utils.thesportsdb.fetch_upcoming_matches_for_team', return_value=[{'home': 'B'}])
+    @patch('teams.utils.thesportsdb.search_teams', return_value=[{'name': 'Barcelona'}])
+    def test_selects_thesportsdb_provider(self, mock_search, mock_fetch):
+        from teams.utils.data_provider import search_teams, fetch_upcoming_matches_for_team
+
+        self.assertEqual(search_teams('Barcelona'), [{'name': 'Barcelona'}])
+        self.assertEqual(fetch_upcoming_matches_for_team({'url': 'y'}), [{'home': 'B'}])
+        mock_search.assert_called_once_with('Barcelona')
+        mock_fetch.assert_called_once_with({'url': 'y'})
+
+    @patch.dict('os.environ', {'DATA_PROVIDER': 'API-Football'})
+    @patch('teams.utils.apifootball.fetch_upcoming_matches_for_team', return_value=[{'home': 'C'}])
+    @patch('teams.utils.apifootball.search_teams', return_value=[{'name': 'Arsenal'}])
+    def test_selects_apifootball_provider(self, mock_search, mock_fetch):
+        from teams.utils.data_provider import search_teams, fetch_upcoming_matches_for_team
+
+        self.assertEqual(search_teams('Arsenal'), [{'name': 'Arsenal'}])
+        self.assertEqual(fetch_upcoming_matches_for_team({'url': 'z'}), [{'home': 'C'}])
+        mock_search.assert_called_once_with('Arsenal')
+        mock_fetch.assert_called_once_with({'url': 'z'})
+
+    @patch.dict('os.environ', {}, clear=False)
+    @patch('teams.utils.thesportsdb.search_teams', return_value=[])
+    def test_defaults_to_thesportsdb_when_unset(self, mock_search):
+        import os
+        from teams.utils.data_provider import search_teams
+
+        os.environ.pop('DATA_PROVIDER', None)
+        self.assertEqual(search_teams('Poland'), [])
+        mock_search.assert_called_once_with('Poland')
+
+    @patch.dict('os.environ', {'DATA_PROVIDER': 'UnknownSource'})
+    def test_invalid_provider_raises_value_error(self):
+        from teams.utils.data_provider import search_teams
+
+        with self.assertRaises(ValueError):
+            search_teams('Poland')
+
     @patch('teams.utils.thesportsdb.requests.get')
     def test_fetch_upcoming_matches_for_team_happy_path_and_filtering(self, mock_get):
         from teams.utils.thesportsdb import fetch_upcoming_matches_for_team

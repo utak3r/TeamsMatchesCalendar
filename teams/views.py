@@ -3,7 +3,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 from .utils import cookie_storage
 from .forms import TeamSearchForm
-from .utils.thesportsdb import search_teams, fetch_upcoming_matches_for_team
+from .utils.data_provider import search_teams, fetch_upcoming_matches_for_team
 from .utils.google_calendar import create_events_for_matches, ensure_credentials_for_user
 from django.contrib import messages
 import datetime
