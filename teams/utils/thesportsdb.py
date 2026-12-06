@@ -122,6 +122,7 @@ def fetch_upcoming_matches_for_team(team, days_ahead=30):
 
         event_id = event.get("idEvent")
         matches.append({
+            "match_id": f"thesportsdb:{event_id}" if event_id else None,
             "home": event.get("strHomeTeam") or "",
             "away": event.get("strAwayTeam") or "",
             "league": event.get("strLeague") or "",

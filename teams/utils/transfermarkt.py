@@ -50,6 +50,14 @@ def _extract_team_name_from_url(url):
     m = re.search(r'transfermarkt\.com/([^/]+)/[^/]+/verein/\d+', url)
     return m.group(1) if m else None
 
+def _extract_match_id_from_url(url):
+    """
+    Try to extract the numeric match id from Transfermarkt match URLs like:
+      .../spielbericht/index/spielbericht/4123456
+    """
+    m = re.search(r'/spielbericht/(\d+)', url or '')
+    return m.group(1) if m else None
+
 def search_transfermarkt(query, max_results=10, domain=BASE):
     """
     Search TransferMarkt for clubs matching `query`.
@@ -276,6 +284,8 @@ def fetch_upcoming_matches_for_team(team, days_ahead=30, domain=BASE):
                     away = team_name_display
                     #teams_match = f"{opponent} - {team_name_display}"
                 match_link = f"{domain}{tds[9].find('a').attrs.get('href')}"
+                raw_match_id = _extract_match_id_from_url(match_link)
+                match_id = f"transfermarkt:{raw_match_id}" if raw_match_id else (match_link or None)
                 
                 original_team_name = ''
                 if isinstance(team, dict):
@@ -284,6 +294,7 @@ def fetch_upcoming_matches_for_team(team, days_ahead=30, domain=BASE):
                     original_team_name = getattr(team, 'name', '')
 
                 matches.append({
+                    'match_id': match_id,
                     'home': home,
                     'away': away,
                     'league': league,

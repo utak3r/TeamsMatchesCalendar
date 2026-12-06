@@ -409,3 +409,271 @@ class DataProviderTests(SimpleTestCase):
         matches = fetch_upcoming_matches_for_team('https://www.thesportsdb.com/team/133739')
         self.assertEqual(len(matches), 1)
         self.assertEqual(matches[0]['datetime'], in_range)
+        self.assertEqual(matches[0]['match_id'], 'thesportsdb:202')
+
+
+class MatchDeduplicationTests(SimpleTestCase):
+
+    def test_deduplicate_matches_by_match_id_with_different_team_names(self):
+        from teams.utils.data_provider import deduplicate_matches
+
+        dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        matches = [
+            {
+                'match_id': 'transfermarkt:4123456',
+                'home': 'Arsenal FC',
+                'away': 'Real Madrid',
+                'datetime': dt,
+                'url': 'https://www.transfermarkt.com/arsenal-fc_real-madrid/index/spielbericht/4123456',
+            },
+            {
+                'match_id': 'transfermarkt:4123456',
+                'home': 'Arsenal',
+                'away': 'Real Madrid',
+                'datetime': dt,
+                'url': 'https://www.transfermarkt.com/arsenal_real-madrid/index/spielbericht/4123456',
+            },
+            {
+                'match_id': 'transfermarkt:9999999',
+                'home': 'Arsenal FC',
+                'away': 'Chelsea FC',
+                'datetime': dt + timedelta(days=3),
+                'url': 'https://www.transfermarkt.com/spielbericht/index/spielbericht/9999999',
+            },
+        ]
+
+        result = deduplicate_matches(matches)
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]['match_id'], 'transfermarkt:4123456')
+        self.assertEqual(result[1]['match_id'], 'transfermarkt:9999999')
+
+    def test_deduplicate_matches_fallbacks_and_empty(self):
+        from teams.utils.data_provider import deduplicate_matches
+
+        self.assertEqual(deduplicate_matches([]), [])
+
+        dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        matches = [
+            {'home': 'A', 'away': 'B', 'datetime': dt, 'url': 'https://example.com/m/1'},
+            {'home': 'A FC', 'away': 'B', 'datetime': dt, 'url': 'https://example.com/m/1'},
+            {'home': 'C', 'away': 'D', 'datetime': dt, 'url': ''},
+            {'home': 'C', 'away': 'D', 'datetime': dt, 'url': ''},
+        ]
+        result = deduplicate_matches(matches)
+        self.assertEqual(len(result), 2)
+
+    @patch('teams.utils.transfermarkt._safe_get')
+    def test_transfermarkt_extracts_match_id(self, mock_get):
+        from teams.utils.transfermarkt import fetch_upcoming_matches_for_team
+
+        future = datetime.now(timezone.utc) + timedelta(days=5)
+        date_str = future.strftime('Wed %d/%m/%y')
+        mock_get.return_value = f"""
+        <html><body>
+          <div class="data-header__headline-container"><h1>Arsenal FC</h1></div>
+          <div class="responsive-table">
+            <table><tbody>
+              <tr><td><img title="Champions League"/></td></tr>
+              <tr>
+                <td>QF</td>
+                <td>{date_str}</td>
+                <td>8:00 PM</td>
+                <td>H</td>
+                <td>1</td>
+                <td><img></td>
+                <td><a href="/real-madrid/verein/418">Real Madrid</a></td>
+                <td>4-3-3</td>
+                <td>-</td>
+                <td><a title="Match preview" href="/arsenal-fc_real-madrid/index/spielbericht/4123456">-:-</a></td>
+              </tr>
+            </tbody></table>
+          </div>
+        </body></html>
+        """
+
+        matches = fetch_upcoming_matches_for_team({
+            'name': 'Arsenal FC',
+            'url': 'https://www.transfermarkt.com/fc-arsenal/startseite/verein/11',
+        })
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]['match_id'], 'transfermarkt:4123456')
+
+    @patch.dict('os.environ', {'APIFOOTBALL_API_KEY': 'test-key'})
+    @patch('teams.utils.apifootball.requests.get')
+    def test_apifootball_sets_match_id(self, mock_get):
+        from teams.utils.apifootball import fetch_upcoming_matches_for_team
+
+        in_range = (datetime.now(timezone.utc) + timedelta(days=3)).replace(microsecond=0)
+        mock_resp = Mock()
+        mock_resp.json.return_value = {
+            'errors': [],
+            'response': [{
+                'fixture': {'id': 55501, 'date': in_range.isoformat(), 'status': {'short': 'NS'}},
+                'league': {'name': 'UCL'},
+                'teams': {'home': {'name': 'Arsenal'}, 'away': {'name': 'Real Madrid'}},
+            }],
+        }
+        mock_get.return_value = mock_resp
+
+        matches = fetch_upcoming_matches_for_team({
+            'name': 'Arsenal',
+            'url': 'https://v3.football.api-sports.io/team/42',
+        })
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]['match_id'], 'apifootball:55501')
+
+
+class GoogleCalendarDeduplicationTests(SimpleTestCase):
+
+    @patch('teams.utils.google_calendar.build')
+    def test_deduplicates_same_batch_by_match_id_and_stores_extended_property(self, mock_build):
+        from teams.utils.google_calendar import create_events_for_matches
+
+        service = Mock()
+        events_api = service.events.return_value
+        events_api.list.return_value.execute.return_value = {'items': []}
+        events_api.insert.return_value.execute.return_value = {'id': 'gcal-1'}
+        mock_build.return_value = service
+
+        dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        matches = [
+            {
+                'match_id': 'transfermarkt:4123456',
+                'home': 'Arsenal FC',
+                'away': 'Real Madrid',
+                'league': 'Champions League',
+                'datetime': dt,
+                'url': 'https://www.transfermarkt.com/spielbericht/index/spielbericht/4123456',
+            },
+            {
+                'match_id': 'transfermarkt:4123456',
+                'home': 'Arsenal',
+                'away': 'Real Madrid',
+                'league': 'Champions League',
+                'datetime': dt,
+                'url': 'https://www.transfermarkt.com/spielbericht/index/spielbericht/4123456',
+            },
+        ]
+
+        result = create_events_for_matches(Mock(), matches, calendar_id='primary')
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['action'], 'created')
+        events_api.insert.assert_called_once()
+        inserted_body = events_api.insert.call_args.kwargs['body']
+        self.assertEqual(
+            inserted_body['extendedProperties'],
+            {'private': {'match_id': 'transfermarkt:4123456'}},
+        )
+
+    @patch('teams.utils.google_calendar.build')
+    def test_matches_existing_calendar_event_by_match_id_despite_different_summary(self, mock_build):
+        from teams.utils.google_calendar import create_events_for_matches
+
+        dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        service = Mock()
+        events_api = service.events.return_value
+        events_api.list.return_value.execute.return_value = {
+            'items': [{
+                'id': 'gcal-existing',
+                'summary': 'Arsenal FC - Real Madrid',
+                'start': {'dateTime': dt.isoformat()},
+                'end': {'dateTime': (dt + timedelta(hours=2)).isoformat()},
+                'extendedProperties': {'private': {'match_id': 'transfermarkt:4123456'}},
+            }]
+        }
+        mock_build.return_value = service
+
+        matches = [{
+            'match_id': 'transfermarkt:4123456',
+            'home': 'Arsenal',
+            'away': 'Real Madrid',
+            'league': 'Champions League',
+            'datetime': dt,
+            'url': 'https://www.transfermarkt.com/spielbericht/index/spielbericht/4123456',
+        }]
+
+        result = create_events_for_matches(Mock(), matches, calendar_id='primary')
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['action'], 'skipped')
+        events_api.insert.assert_not_called()
+        events_api.update.assert_not_called()
+        events_api.list.assert_called_once_with(
+            calendarId='primary',
+            privateExtendedProperty='match_id=transfermarkt:4123456',
+            singleEvents=True,
+        )
+
+    @patch('teams.utils.google_calendar.build')
+    def test_updates_existing_event_matched_by_match_id_when_time_changes(self, mock_build):
+        from teams.utils.google_calendar import create_events_for_matches
+
+        old_dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        new_dt = datetime(2026, 4, 16, 20, 0, tzinfo=timezone.utc)
+        service = Mock()
+        events_api = service.events.return_value
+        events_api.list.return_value.execute.return_value = {
+            'items': [{
+                'id': 'gcal-existing',
+                'summary': 'Arsenal FC - Real Madrid',
+                'start': {'dateTime': old_dt.isoformat()},
+                'end': {'dateTime': (old_dt + timedelta(hours=2)).isoformat()},
+            }]
+        }
+        events_api.update.return_value.execute.return_value = {'id': 'gcal-existing'}
+        mock_build.return_value = service
+
+        matches = [{
+            'match_id': 'transfermarkt:4123456',
+            'home': 'Arsenal',
+            'away': 'Real Madrid',
+            'league': 'Champions League',
+            'datetime': new_dt,
+            'url': 'https://www.transfermarkt.com/spielbericht/index/spielbericht/4123456',
+        }]
+
+        result = create_events_for_matches(Mock(), matches, calendar_id='primary')
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['action'], 'updated')
+        events_api.insert.assert_not_called()
+        events_api.update.assert_called_once()
+        updated_body = events_api.update.call_args.kwargs['body']
+        self.assertEqual(updated_body['start'], {'dateTime': new_dt.isoformat()})
+
+    @patch('teams.utils.google_calendar.build')
+    def test_falls_back_to_summary_for_legacy_events_and_skips_missing_datetime(self, mock_build):
+        from teams.utils.google_calendar import create_events_for_matches
+
+        dt = datetime(2026, 4, 15, 19, 0, tzinfo=timezone.utc)
+        service = Mock()
+        events_api = service.events.return_value
+        # First call (privateExtendedProperty) returns empty; second call (summary) returns legacy event
+        events_api.list.return_value.execute.side_effect = [
+            {'items': []},
+            {'items': [{
+                'id': 'gcal-legacy',
+                'summary': 'Arsenal FC - Real Madrid',
+                'start': {'dateTime': dt.isoformat()},
+            }]},
+        ]
+        mock_build.return_value = service
+
+        matches = [
+            {'match_id': 'transfermarkt:1', 'home': 'No Date', 'away': 'FC', 'datetime': None},
+            {
+                'match_id': 'transfermarkt:4123456',
+                'home': 'Arsenal FC',
+                'away': 'Real Madrid',
+                'league': 'Champions League',
+                'datetime': dt,
+                'url': '',
+            },
+        ]
+
+        result = create_events_for_matches(Mock(), matches, calendar_id='primary')
+
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]['action'], 'skipped')
+        events_api.insert.assert_not_called()

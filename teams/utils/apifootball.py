@@ -133,8 +133,10 @@ def fetch_upcoming_matches_for_team(team, days_ahead=60):
 
         teams_info = item.get("teams") or {}
         league_info = item.get("league") or {}
+        fixture_id = fixture.get("id")
 
         matches.append({
+            "match_id": f"apifootball:{fixture_id}" if fixture_id is not None else None,
             "home": (teams_info.get("home") or {}).get("name") or "",
             "away": (teams_info.get("away") or {}).get("name") or "",
             "league": league_info.get("name") or "",

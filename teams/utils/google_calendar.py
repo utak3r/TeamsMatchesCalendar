@@ -6,6 +6,7 @@ from django.conf import settings
 from django.urls import reverse
 from datetime import datetime, timedelta, timezone
 from TeamsMatchesCalendar import settings
+from .data_provider import deduplicate_matches
 
 SCOPES = ['https://www.googleapis.com/auth/calendar.events',
           'https://www.googleapis.com/auth/calendar.readonly']
@@ -65,7 +66,7 @@ def create_events_for_matches(credentials, matches, calendar_id='primary'):
     service = build('calendar', 'v3', credentials=credentials)
     created_or_updated = []
 
-    for m in matches:
+    for m in deduplicate_matches(matches):
         dt = m.get('datetime')
         if not dt:
             continue
@@ -73,27 +74,38 @@ def create_events_for_matches(credentials, matches, calendar_id='primary'):
         #dt = date_treat_as_local(dt)
         summary = f"{m['home']} - {m['away']}"
         league = m.get('league')
+        match_id = m.get('match_id')
         start = dt.isoformat()
         end = (dt + timedelta(hours=2)).isoformat()
 
-        # 🔍 1. Search for similar events (on this day)
-        time_min = (dt - timedelta(days=1)).astimezone().isoformat()
-        time_max = (dt + timedelta(days=1)).astimezone().isoformat()
-
-        existing_events = service.events().list(
-            calendarId=calendar_id,
-            timeMin=time_min,
-            timeMax=time_max,
-            q=summary,  # search by match title
-            singleEvents=True
-        ).execute().get('items', [])
-
-        # 🔎 2. Check if the match already exists
+        # 🔍 1. Search for existing event by match_id first
         existing_event = None
-        for e in existing_events:
-            if e.get('summary') == summary:
-                existing_event = e
-                break
+        if match_id:
+            existing_events = service.events().list(
+                calendarId=calendar_id,
+                privateExtendedProperty=f"match_id={match_id}",
+                singleEvents=True
+            ).execute().get('items', [])
+            if existing_events:
+                existing_event = existing_events[0]
+
+        # 🔎 2. Fallback: search by summary on this day (for legacy events or missing match_id)
+        if not existing_event:
+            time_min = (dt - timedelta(days=1)).astimezone().isoformat()
+            time_max = (dt + timedelta(days=1)).astimezone().isoformat()
+
+            existing_events = service.events().list(
+                calendarId=calendar_id,
+                timeMin=time_min,
+                timeMax=time_max,
+                q=summary,  # search by match title
+                singleEvents=True
+            ).execute().get('items', [])
+
+            for e in existing_events:
+                if e.get('summary') == summary:
+                    existing_event = e
+                    break
 
         if existing_event:
             # ⏰ 3. Compare dates
@@ -103,6 +115,8 @@ def create_events_for_matches(credentials, matches, calendar_id='primary'):
                 existing_event['start'] = {'dateTime': start}
                 existing_event['end'] = {'dateTime': end}
                 existing_event['description'] = f"{league}\nMatch page: {m.get('url', '')}"
+                if match_id:
+                    existing_event.setdefault('extendedProperties', {}).setdefault('private', {})['match_id'] = str(match_id)
 
                 updated = service.events().update(
                     calendarId=calendar_id,
@@ -121,6 +135,8 @@ def create_events_for_matches(credentials, matches, calendar_id='primary'):
                 'start': {'dateTime': start},
                 'end': {'dateTime': end},
             }
+            if match_id:
+                event['extendedProperties'] = {'private': {'match_id': str(match_id)}}
             created_event = service.events().insert(calendarId=calendar_id, body=event).execute()
             created_or_updated.append({'action': 'created', 'id': created_event['id'], 'summary': summary})
 

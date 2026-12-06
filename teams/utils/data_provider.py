@@ -33,3 +33,22 @@ def fetch_upcoming_matches_for_team(team, *args, **kwargs):
     """Fetch upcoming matches for a team using the configured DATA_PROVIDER."""
     _, fetch_fn = _get_provider_functions()
     return fetch_fn(team, *args, **kwargs)
+
+
+def deduplicate_matches(matches):
+    """Remove duplicate matches, matching primarily by match_id (with url/tuple fallback)."""
+    seen = set()
+    unique = []
+    for m in matches:
+        match_id = m.get("match_id")
+        if match_id:
+            key = ("id", str(match_id))
+        elif m.get("url"):
+            key = ("url", m["url"])
+        else:
+            key = ("fallback", m.get("datetime"), m.get("home"), m.get("away"))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(m)
+    return unique

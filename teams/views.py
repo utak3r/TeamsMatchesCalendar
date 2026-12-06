@@ -3,7 +3,7 @@ from django.urls import reverse
 from django.views.decorators.http import require_POST
 from .utils import cookie_storage
 from .forms import TeamSearchForm
-from .utils.data_provider import search_teams, fetch_upcoming_matches_for_team
+from .utils.data_provider import search_teams, fetch_upcoming_matches_for_team, deduplicate_matches
 from .utils.google_calendar import create_events_for_matches, ensure_credentials_for_user
 from django.contrib import messages
 import datetime
@@ -61,7 +61,7 @@ def upcoming_matches(request):
             # log; continue
             print(f"Error fetching for {team}: {e}")
     # Each match dict should contain at least: 'home','away','datetime'(timezone-aware), 'url','team'...
-    matches = sorted(matches, key=lambda m: m['datetime'])
+    matches = sorted(deduplicate_matches(matches), key=lambda m: m['datetime'])
     calendar_id = request.COOKIES.get('calendar_id', '')
     return render(request, 'teams/upcoming_matches.html', {'matches': matches, 'calendar_id': calendar_id})
 
@@ -80,7 +80,7 @@ def add_matches_to_calendar(request):
             matches.extend(fetch_upcoming_matches_for_team(team))
         except Exception:
             pass
-    matches = sorted(matches, key=lambda m: m['datetime'])
+    matches = sorted(deduplicate_matches(matches), key=lambda m: m['datetime'])
 
     # Ensure credentials: this function should check for token in session and if not, return redirect URL
     creds_flow = ensure_credentials_for_user(request)
